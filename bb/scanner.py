@@ -6,7 +6,7 @@ from typing import List, Optional, Set, Tuple
 from .models import FieldBinding, FuncDef, ProjectIndex
 
 BLACKBOX_VERSION = "1.0"
-CACHE_SCHEMA_VERSION = 8
+CACHE_SCHEMA_VERSION = 9
 
 DEFAULT_SKIP_DIRS = {
     ".git", "build", "obj", "out", "__pycache__",
@@ -223,7 +223,7 @@ def skip_pp_directive(text: str, i: int) -> int:
 
 def find_matching_brace(text: str, open_idx: int) -> int:
     depth = 1
-    pp_stack: List[Tuple[int, int]] = []
+    pp_stack: List[Tuple[int, int, bool]] = []
     i, n = open_idx + 1, len(text)
     at_line_start = False
 
@@ -238,14 +238,15 @@ def find_matching_brace(text: str, open_idx: int) -> int:
             if m:
                 kw = m.group(1)
                 if kw in ("if", "ifdef", "ifndef"):
-                    pp_stack.append((depth, depth))
+                    pp_stack.append((depth, depth, False))
                 elif kw in ("else", "elif") and pp_stack:
-                    entry_d, max_d = pp_stack[-1]
-                    pp_stack[-1] = (entry_d, max(max_d, depth))
+                    entry_d, max_d, _ = pp_stack[-1]
+                    pp_stack[-1] = (entry_d, max(max_d, depth), True)
                     depth = entry_d
                 elif kw == "endif" and pp_stack:
-                    _, max_d = pp_stack.pop()
-                    depth = max(depth, max_d)
+                    _, max_d, saw_else = pp_stack.pop()
+                    if saw_else:
+                        depth = max(depth, max_d)
             i = skip_pp_directive(text, i)
             at_line_start = True
             continue
@@ -397,7 +398,7 @@ def scan_c_file(path: Path, rel_path: str, index: ProjectIndex, raw_bindings: Li
     collect_macros(clean, rel_path, index)
 
     i, n, depth, last_boundary = 0, len(clean), 0, 0
-    pp_stack: List[Tuple[int, int]] = []
+    pp_stack: List[Tuple[int, int, bool]] = []
     at_line_start = True
     is_c_file = path.suffix == ".c"
 
@@ -412,14 +413,15 @@ def scan_c_file(path: Path, rel_path: str, index: ProjectIndex, raw_bindings: Li
             if m:
                 kw = m.group(1)
                 if kw in ("if", "ifdef", "ifndef"):
-                    pp_stack.append((depth, depth))
+                    pp_stack.append((depth, depth, False))
                 elif kw in ("else", "elif") and pp_stack:
-                    entry_d, max_d = pp_stack[-1]
-                    pp_stack[-1] = (entry_d, max(max_d, depth))
+                    entry_d, max_d, _ = pp_stack[-1]
+                    pp_stack[-1] = (entry_d, max(max_d, depth), True)
                     depth = entry_d
                 elif kw == "endif" and pp_stack:
-                    _, max_d = pp_stack.pop()
-                    depth = max(depth, max_d)
+                    _, max_d, saw_else = pp_stack.pop()
+                    if saw_else:
+                        depth = max(depth, max_d)
             i = skip_pp_directive(clean, i)
             if depth == 0:
                 last_boundary = i

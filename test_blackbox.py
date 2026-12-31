@@ -396,5 +396,29 @@ class BlackboxRegressionTests(unittest.TestCase):
         self.assertFalse(mc["result"]["isError"])
 
 
+    def test_22_ifdef_without_else_tcphdr(self) -> None:
+        # Modeled on musl/include/netinet/tcp.h struct tcphdr
+        self.write(
+            "include/netinet/tcp.h",
+            """
+            struct tcphdr {
+            #ifdef _GNU_SOURCE
+                union { struct {
+                    int source;
+                }; struct {
+            #endif
+                    int th_sport;
+            #ifdef _GNU_SOURCE
+                }; };
+            #endif
+            };
+            static inline int tcp_ok(void) { return 1; }
+            """,
+        )
+        idx = bb.index_project(self.root, use_cache=False)
+        self.assertEqual(idx.unbalanced_files, [])
+        self.assertIn("tcp_ok", idx.definitions)
+
+
 if __name__ == "__main__":
     unittest.main()
