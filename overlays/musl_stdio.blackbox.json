@@ -1,0 +1,193 @@
+{
+  "schema": "blackbox-overlay/v1",
+  "project": "musl",
+  "title": "musl Output Engine (printf -> screen)",
+  "description": "Conceptual black-box map explaining how printf() turns a format string into bytes written to the OS kernel.",
+  "boxes": [
+    {
+      "name": "Output Engine (stdio)",
+      "provenance": "inferred",
+      "purpose": "Formats text in memory, buffers it per stream, and flushes bytes to the OS via writev().",
+      "children": [
+        {
+          "name": "Front Panel (API)",
+          "provenance": "source-confirmed",
+          "purpose": "Public entry points exposed by include/stdio.h.",
+          "members": [
+            "printf",
+            "ferror"
+          ]
+        },
+        {
+          "name": "Formatting Core",
+          "provenance": "inferred",
+          "purpose": "Locks the stream, ensures a buffer exists, parses %d/%s/%f directives, and emits chunks.",
+          "members": [
+            "vfprintf",
+            "printf_core",
+            "out",
+            "pad"
+          ]
+        },
+        {
+          "name": "Stream Buffering",
+          "provenance": "inferred",
+          "purpose": "Transitions FILE into write mode and copies bytes into buffer (flushing on newline or full buffer).",
+          "members": [
+            "__fwritex",
+            "__towrite"
+          ]
+        },
+        {
+          "name": "OS Transport",
+          "provenance": "inferred",
+          "purpose": "Selects buffering on first write (TTY check), then writes buffer + new bytes in one writev() syscall.",
+          "members": [
+            "__stdout_write",
+            "__stdio_write",
+            "syscall"
+          ]
+        }
+      ]
+    }
+  ],
+  "components": {
+    "printf": {
+      "provenance": "human-verified",
+      "file": "src/stdio/printf.c",
+      "purpose": "Convenience wrapper that forwards variadic arguments to vfprintf() targeting global stdout.",
+      "inputs": [
+        "fmt (C format string)",
+        "... (variadic arguments matching format)"
+      ],
+      "outputs": [
+        "int: bytes written, or negative on error"
+      ],
+      "state": [
+        "Reads global stdout pointer (-> __stdout_FILE)"
+      ],
+      "invariants": [
+        "Must pair va_start() with va_end() before returning"
+      ],
+      "reproduce": "Start va_list, call vfprintf(stdout, fmt, ap), end va_list, return result."
+    },
+    "vfprintf": {
+      "provenance": "human-verified",
+      "file": "src/stdio/vfprintf.c",
+      "purpose": "Validates format string, locks FILE, guarantees a scratch buffer (80B stack fallback), and runs printf_core().",
+      "inputs": [
+        "f (FILE stream)",
+        "fmt (format string)",
+        "ap (va_list)"
+      ],
+      "outputs": [
+        "int: characters printed, or -1 on error"
+      ],
+      "state": [
+        "Saves/restores f->flags F_ERR bit",
+        "Temporarily swaps f->buf if unbuffered"
+      ],
+      "invariants": [
+        "Always unlocks f via FUNLOCK(f) before returning",
+        "Restores original f->buf if internal_buf[80] was used"
+      ],
+      "reproduce": "1) Dry-run printf_core(0,...) for arg validation. 2) Lock f. 3) Attach temp buffer if buf_size==0. 4) Run real printf_core(). 5) Flush temp buffer via f->write(f,0,0). 6) Unlock and return."
+    },
+    "printf_core": {
+      "provenance": "inferred",
+      "file": "src/stdio/vfprintf.c",
+      "purpose": "Two-mode state machine: dry-run validates positional args when f==0; live run formats & sends output via out().",
+      "inputs": [
+        "f (FILE or NULL for dry-run)",
+        "fmt",
+        "ap",
+        "nl_arg[]",
+        "nl_type[]"
+      ],
+      "outputs": [
+        "int: total chars emitted/counted, or -1 on overflow/error"
+      ],
+      "state": [
+        "Tracks running byte count, flags, width, precision"
+      ],
+      "invariants": [
+        "Checks INT_MAX - cnt before adding output length to prevent signed overflow"
+      ],
+      "reproduce": "Loop over fmt: emit literal spans up to '%', parse flags/width/precision/length/specifier, format value into local buffer, pad, emit."
+    },
+    "__fwritex": {
+      "provenance": "human-verified",
+      "file": "src/stdio/fwrite.c",
+      "purpose": "Fast-path buffered writer: ensures write mode, flushes directly if oversized or on '\\n' (line-buffered), else memcpy into buffer.",
+      "inputs": [
+        "s (byte pointer)",
+        "l (byte count)",
+        "f (FILE stream)"
+      ],
+      "outputs": [
+        "size_t: bytes accepted/written"
+      ],
+      "state": [
+        "Advances f->wpos",
+        "May initialize f->wpos/wbase/wend via __towrite()"
+      ],
+      "invariants": [
+        "Never copies past f->wend",
+        "Returns 0 if __towrite(f) fails"
+      ],
+      "reproduce": "If !wend && __towrite(f) return 0. If l > wend-wpos call f->write(f,s,l). If line-buffered, flush up through last '\\n'. Copy remainder into wpos."
+    },
+    "__stdout_write": {
+      "provenance": "human-verified",
+      "file": "src/stdio/__stdout_write.c",
+      "purpose": "One-shot first-write hook for stdout: probes whether fd is a terminal via ioctl(TIOCGWINSZ), disables line buffering if not, then rewires f->write directly to __stdio_write.",
+      "inputs": [
+        "f (stdout FILE)",
+        "buf",
+        "len"
+      ],
+      "outputs": [
+        "size_t: bytes written"
+      ],
+      "state": [
+        "Mutates f->write = __stdio_write (self-rewiring!)",
+        "May set f->lbf = -1"
+      ],
+      "invariants": [
+        "Runs at most once per stdout stream unless reset"
+      ],
+      "reproduce": "Set f->write = __stdio_write; if not setvbuf'd and TIOCGWINSZ fails, set f->lbf = -1; tail-call __stdio_write()."
+    },
+    "__stdio_write": {
+      "provenance": "human-verified",
+      "file": "src/stdio/__stdio_write.c",
+      "purpose": "Flushes both pending buffered bytes (f->wbase..f->wpos) and new caller bytes in a single writev() loop, handling partial writes.",
+      "inputs": [
+        "f (FILE stream)",
+        "buf",
+        "len"
+      ],
+      "outputs": [
+        "size_t: caller bytes written (short count on error)"
+      ],
+      "state": [
+        "Resets f->wpos/wbase/wend on success",
+        "Sets F_ERR and zeroes buffer pointers on error"
+      ],
+      "invariants": [
+        "Loops until rem == 0 or syscall returns < 0"
+      ],
+      "reproduce": "Build 2-element iovec {pending, buf}. Loop calling writev(f->fd, iov, iovcnt), advancing past partial counts until empty or error."
+    },
+    "out": {
+      "provenance": "inferred",
+      "file": "src/stdio/vfprintf.c",
+      "purpose": "Guards against stream error via ferror(f), then forwards formatted chunks to __fwritex()."
+    },
+    "pad": {
+      "provenance": "inferred",
+      "file": "src/stdio/vfprintf.c",
+      "purpose": "Emits leading or trailing space/zero padding up to requested field width in 256-byte chunks."
+    }
+  }
+}

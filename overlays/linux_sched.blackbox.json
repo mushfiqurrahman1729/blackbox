@@ -1,0 +1,91 @@
+{
+  "schema": "blackbox-overlay/v1",
+  "project": "linux-2.6.11",
+  "title": "Linux 2.6.11 O(1) Scheduler (how the OS switches tasks)",
+  "description": "Beginner-friendly conceptual map of schedule() in kernel/sched.c — verified live against real source facts.",
+  "boxes": [
+    {
+      "name": "CPU Task Switcher (O(1) Scheduler)",
+      "provenance": "inferred",
+      "purpose": "Picks the highest-priority runnable task in constant time and switches the CPU from the old task to the new one.",
+      "children": [
+        {
+          "name": "Main Coordinator",
+          "provenance": "source-confirmed",
+          "purpose": "Public entry point that locks this CPU's runqueue, picks the next task, and performs the switch.",
+          "members": ["schedule"]
+        },
+        {
+          "name": "Runqueue Management",
+          "provenance": "inferred",
+          "purpose": "Moves tasks off/onto the runqueue arrays and borrows work from busy CPUs if this CPU goes idle.",
+          "members": ["deactivate_task", "dequeue_task", "enqueue_task", "idle_balance"]
+        },
+        {
+          "name": "Priority & Fairness",
+          "provenance": "inferred",
+          "purpose": "Scores interactive vs. CPU-heavy tasks using sleep history so responsive apps stay snappy.",
+          "members": ["recalc_task_prio"]
+        },
+        {
+          "name": "Hardware Switch",
+          "provenance": "inferred",
+          "purpose": "Updates accounting and swaps the CPU's registers/memory map from prev task to next task.",
+          "members": ["sched_info_switch", "context_switch", "profile_hit"]
+        }
+      ]
+    }
+  ],
+  "components": {
+    "schedule": {
+      "provenance": "human-verified",
+      "file": "kernel/sched.c",
+      "purpose": "Main heart of Linux scheduling: disables preemption, locks the local runqueue, removes sleeping tasks, picks the next highest-priority runnable task, and switches the CPU to it.",
+      "inputs": ["Global per-CPU runqueue (via this_rq())", "current task pointer"],
+      "outputs": ["void (returns later when this task is scheduled again!)"],
+      "state": ["Updates rq->curr, rq->active, rq->expired, rq->nr_switches, prev/next timestamps"],
+      "invariants": ["Must disable preemption and hold rq->lock while choosing next", "Must re-enable preemption after switching back"],
+      "reproduce": "1) Disable preemption & lock rq. 2) If prev is no longer runnable, deactivate_task(). 3) If runqueue is empty, try idle_balance(). 4) If active array is empty, swap active and expired pointers. 5) Pick highest-priority bit. 6) If next != prev, call context_switch(). 7) Unlock & re-enable preemption."
+    },
+    "deactivate_task": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Removes a sleeping or stopped task from the CPU runqueue so it won't be picked until woken up."
+    },
+    "dequeue_task": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Removes a task from its priority queue list inside the runqueue array."
+    },
+    "enqueue_task": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Inserts a runnable task into its priority queue list inside the runqueue array."
+    },
+    "idle_balance": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "When this CPU has nothing to run, tries to pull runnable tasks over from busier CPUs."
+    },
+    "recalc_task_prio": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Updates a task's dynamic priority based on how long it slept versus ran (boosting interactive tasks)."
+    },
+    "sched_info_switch": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Records scheduler statistics when switching away from prev and into next."
+    },
+    "context_switch": {
+      "provenance": "inferred",
+      "file": "kernel/sched.c",
+      "purpose": "Low-level handoff that swaps the address space (page tables) and CPU register stack from prev to next."
+    },
+    "profile_hit": {
+      "provenance": "inferred",
+      "file": "kernel/profile.c",
+      "purpose": "Optional profiling hook counting scheduler events for kernel performance measurement."
+    }
+  }
+}
